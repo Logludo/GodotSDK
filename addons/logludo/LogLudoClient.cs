@@ -215,6 +215,23 @@ namespace LogLudo
             HandleError(ex.Message, ex.StackTrace ?? "", severity);
         }
 
+        /// <summary>
+        /// Executes custom telemetry code inside a try/catch guard so unexpected runtime exceptions
+        /// never interrupt gameplay.
+        /// </summary>
+        public static void SafeRun(Action action)
+        {
+            if (action == null) return;
+            try
+            {
+                action();
+            }
+            catch (Exception)
+            {
+                // Telemetry failures must never crash gameplay.
+            }
+        }
+
         public static bool CaptureScene(string sceneNameOverride = "")
         {
             var node = GetAutoload();

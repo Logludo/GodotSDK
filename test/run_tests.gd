@@ -92,6 +92,18 @@ func _initialize() -> void:
 	sdk.send_event("not_a_category", {"foo": "bar"})
 	_assert(sdk._event_buffer.size() == pre_size, "Invalid event category is dropped")
 
+	# Safe runtime helpers (GDScript try/catch alternative)
+	var probe_node := Node2D.new()
+	probe_node.name = "ProbeNode"
+	_assert(sdk.safe_get(null, &"health", 42) == 42, "safe_get returns default on null")
+	_assert(sdk.safe_get(probe_node, &"nonexistent_prop", "fallback") == "fallback", "safe_get returns default on missing prop")
+	_assert(sdk.safe_get({"health": 7}, &"health", 0) == 7, "safe_get reads Dictionary keys safely")
+	_assert(sdk.safe_call(probe_node, &"missing_method", [], "ok") == "ok", "safe_call returns default on missing method")
+	_assert(sdk.safe_script_name(probe_node, "none") == "ProbeNode", "safe_script_name falls back to Node name")
+	_assert(sdk.inc_meta(probe_node, &"ll_deaths") == 1 and sdk.inc_meta(probe_node, &"ll_deaths") == 2, "inc_meta increments safely")
+	probe_node.free()
+	_assert(sdk.safe_get(probe_node, &"position", Vector2.ZERO) == Vector2.ZERO, "safe_get handles freed Objects without crashing")
+
 	if _failures > 0:
 		quit(1)
 	else:

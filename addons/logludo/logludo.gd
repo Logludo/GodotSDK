@@ -688,6 +688,100 @@ func handle_exception(message: String, stack_trace: String = "", extra: Dictiona
 	handle_error(message, stack_trace, "fatal_crash", extra)
 
 
+# ==============================================================================
+# DEFENSIVE RUNTIME HELPERS (SAFE ALTERNATIVE TO TRY/CATCH IN GDSCRIPT)
+# ==============================================================================
+
+func safe_get(target: Variant, prop: StringName, default_val: Variant = null) -> Variant:
+	if target == null:
+		return default_val
+	if target is Dictionary:
+		var d: Dictionary = target
+		if d.has(prop):
+			return d[prop]
+		var s := String(prop)
+		return d.get(s, default_val)
+	if target is Object:
+		if not is_instance_valid(target):
+			return default_val
+		var obj := target as Object
+		var s := String(prop)
+		if s in obj:
+			var val = obj.get(prop)
+			return val if val != null else default_val
+		return default_val
+	return default_val
+
+
+func safe_call(target: Variant, method: StringName, args: Array = [], default_val: Variant = null) -> Variant:
+	if not (target is Object) or not is_instance_valid(target):
+		return default_val
+	var obj := target as Object
+	if not obj.has_method(method):
+		return default_val
+	return obj.callv(method, args)
+
+
+func safe_script_name(target: Variant, fallback: String = "unknown") -> String:
+	if not (target is Object) or not is_instance_valid(target):
+		return fallback
+	var obj := target as Object
+	var scr = obj.get_script()
+	if scr != null and is_instance_valid(scr) and scr is Script:
+		var gname := str((scr as Script).get_global_name()).strip_edges()
+		if not gname.is_empty():
+			return gname
+	if obj is Node:
+		var nm := str((obj as Node).name).strip_edges()
+		if not nm.is_empty():
+			return nm
+	return fallback
+
+
+func safe_scene_name(node: Variant = null) -> String:
+	if node is Node and is_instance_valid(node):
+		var n := node as Node
+		if not n.scene_file_path.is_empty():
+			return n.scene_file_path.get_file().get_basename()
+		var nm := str(n.name).strip_edges()
+		if not nm.is_empty():
+			return nm
+	return _current_scene_name if not _current_scene_name.is_empty() else "main"
+
+
+func safe_group_count(group_name: StringName, context: Variant = null) -> int:
+	var tree: SceneTree = null
+	if context is Node and is_instance_valid(context) and (context as Node).is_inside_tree():
+		tree = (context as Node).get_tree()
+	if tree == null:
+		tree = get_tree()
+	if tree == null:
+		return 0
+	return tree.get_nodes_in_group(group_name).size()
+
+
+func get_meta_safe(target: Variant, key: StringName, default_val: Variant = null) -> Variant:
+	if not (target is Object) or not is_instance_valid(target):
+		return default_val
+	var obj := target as Object
+	return obj.get_meta(key, default_val) if obj.has_meta(key) else default_val
+
+
+func set_meta_safe(target: Variant, key: StringName, value: Variant) -> void:
+	if not (target is Object) or not is_instance_valid(target):
+		return
+	(target as Object).set_meta(key, value)
+
+
+func inc_meta(target: Variant, key: StringName, delta: int = 1) -> int:
+	if not (target is Object) or not is_instance_valid(target):
+		return 0
+	var obj := target as Object
+	var next_val := int(obj.get_meta(key, 0)) + delta
+	obj.set_meta(key, next_val)
+	return next_val
+
+
 func _flush_pending_crash_file() -> void:
 	var path := _storage_path("crash")
 	var raw := _read_text_file(path)
@@ -1639,6 +1733,8 @@ func _sanitize_dict(src: Dictionary) -> Dictionary:
 
 
 func _sanitize_value(v: Variant) -> Variant:
+	if v is Object and not is_instance_valid(v):
+		return null
 	if v is Vector2:
 		var v2: Vector2 = v
 		return {"x": snappedf(v2.x, 0.01), "y": snappedf(v2.y, 0.01)}
