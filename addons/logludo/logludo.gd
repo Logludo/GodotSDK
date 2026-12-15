@@ -1252,6 +1252,27 @@ func _extract_node_coords(target: Variant, plane_override: String = "") -> Varia
 	return null
 
 
+## Track a 3D spatial telemetry point (right-handed Y-up canonical).
+## Session IDs remain strictly ephemeral and in-memory per run.
+func track_3d(
+	event_name: String,
+	pos: Vector3,
+	look_dir: Vector3 = Vector3.ZERO,
+	metadata: Dictionary = {}
+) -> void:
+	var scene_payload: Dictionary = metadata.duplicate()
+	scene_payload["dimension"] = "3d"
+	scene_payload["coord_system"] = "rh_y_up"
+	scene_payload["scene_name"] = scene_payload.get("scene_name", _current_scene_name)
+	scene_payload["x"] = snappedf(pos.x, 0.001)
+	scene_payload["y"] = snappedf(pos.y, 0.001)
+	scene_payload["z"] = snappedf(pos.z, 0.001)
+	if look_dir.length_squared() > 0.0001:
+		var n := look_dir.normalized()
+		scene_payload["look_dir"] = [snappedf(n.x, 0.001), snappedf(n.y, 0.001), snappedf(n.z, 0.001)]
+	track(event_name, {"action": event_name, "scenelytics": scene_payload})
+
+
 func track_path(target: Node, max_length: int = 60, plane: String = "") -> void:
 	if not is_instance_valid(target):
 		return
@@ -1596,23 +1617,32 @@ func send_event(event_name: String, payload: Dictionary = {}) -> void:
 		p.erase("position")
 	elif p.get("position") is Vector3:
 		var v3: Vector3 = p["position"]
-		var plane := str(_settings.get("plane_3d", "xz"))
-		if not p.has("x"):
-			p["x"] = v3.x
-		if not p.has("y"):
-			p["y"] = v3.y if plane == "xy" else v3.z
+		if str(p.get("dimension", "")) == "3d" or p.has("z"):
+			if not p.has("x"):
+				p["x"] = v3.x
+			if not p.has("y"):
+				p["y"] = v3.y
+			if not p.has("z"):
+				p["z"] = v3.z
+			p["dimension"] = "3d"
+		else:
+			var plane := str(_settings.get("plane_3d", "xz"))
+			if not p.has("x"):
+				p["x"] = v3.x
+			if not p.has("y"):
+				p["y"] = v3.y if plane == "xy" else v3.z
 		p.erase("position")
 
 	var track_key := _node_key(track_target) if track_target != null else ""
 	var track_exists := (track_target != null) and (is_instance_valid(track_target) or _tracked_paths.has(track_key))
-	var has_coords := p.has("x") or p.has("y") or p.has("endX") or p.has("endY") or p.has("link_id") or p.has("link_scope") or track_exists
+	var has_coords := p.has("x") or p.has("y") or p.has("z") or p.has("endX") or p.has("endY") or p.has("link_id") or p.has("link_scope") or track_exists
 
 	if has_coords and not (p.get("scenelytics") is Dictionary):
 		p["scenelytics"] = {}
 
 	if p.get("scenelytics") is Dictionary:
 		var scene_dict: Dictionary = p["scenelytics"]
-		for field in ["x", "y", "endX", "endY", "link_id", "link_scope"]:
+		for field in ["x", "y", "z", "dimension", "coord_system", "look_dir", "scene_name", "endX", "endY", "link_id", "link_scope"]:
 			if p.has(field):
 				if not scene_dict.has(field):
 					scene_dict[field] = p[field]
