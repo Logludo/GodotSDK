@@ -3,16 +3,19 @@ extends VBoxContainer
 
 const OVERLAY_NODE_NAME := "__LogLudoScenelytics3DOverlay"
 const DEFAULT_ENDPOINT := "https://dashboard.logludo.com/api/scenelytics/3d"
+const DEFAULT_UPLOAD_ENDPOINT := "https://api.logludo.com/v0/scenelytics/3d/scene"
 
 var _endpoint_input: LineEdit
 var _game_id_input: LineEdit
 var _scene_filter_input: LineEdit
 var _point_size_spin: SpinBox
 var _fetch_btn: Button
+var _upload_glb_btn: Button
 var _clear_btn: Button
 var _status_label: Label
 var _inspector_label: RichTextLabel
 var _http: HTTPRequest
+var _upload_http: HTTPRequest
 
 var _loaded_points: Array = []
 var _point_radius: float = 0.35
@@ -61,6 +64,11 @@ func _ready() -> void:
 	btn_row.add_child(_clear_btn)
 	add_child(btn_row)
 
+	_upload_glb_btn = Button.new()
+	_upload_glb_btn.text = "Export & Upload Scene (.glb)"
+	_upload_glb_btn.pressed.connect(_on_upload_glb_pressed)
+	add_child(_upload_glb_btn)
+
 	_status_label = Label.new()
 	_status_label.text = "Ready. Open a 3D scene and click Fetch."
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -83,6 +91,10 @@ func _ready() -> void:
 	_http = HTTPRequest.new()
 	add_child(_http)
 	_http.request_completed.connect(_on_http_completed)
+
+	_upload_http = HTTPRequest.new()
+	add_child(_upload_http)
+	_upload_http.request_completed.connect(_on_upload_completed)
 
 
 func _add_labeled_input(label_text: String, initial_value: String) -> LineEdit:
@@ -235,6 +247,66 @@ func handle_viewport_click(camera: Camera3D, screen_pos: Vector2) -> bool:
 		JSON.stringify(sel.get("metadata", {})),
 	]
 	return true
+
+
+func _on_upload_glb_pressed() -> void:
+	var game_id := _game_id_input.text.strip_edges()
+	if game_id.is_empty():
+		_status_label.text = "Enter a Game ID first."
+		return
+
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		_status_label.text = "Open a 3D scene first to export."
+		return
+
+	# Remove transient overlay before exporting geometry
+	clear_overlay()
+
+	var scene_name := _scene_filter_input.text.strip_edges()
+	if scene_name.is_empty():
+		scene_name = root.name
+
+	_upload_glb_btn.disabled = true
+	_status_label.text = "Exporting '%s' to GLB..." % scene_name
+
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	var err := doc.append_from_scene(root, state)
+	if err != OK:
+		_upload_glb_btn.disabled = false
+		_status_label.text = "GLTF export failed (%d)." % err
+		return
+
+	var glb_bytes: PackedByteArray = doc.generate_buffer(state)
+	if glb_bytes.is_empty():
+		_upload_glb_btn.disabled = false
+		_status_label.text = "GLB buffer is empty."
+		return
+
+	var api_base := str(ProjectSettings.get_setting("logludo/api_url", "https://api.logludo.com/v0")).rstrip("/")
+	var upload_url := "%s/scenelytics/3d/scene" % api_base
+	var payload := JSON.stringify({
+		"game_id": game_id,
+		"game_version": str(ProjectSettings.get_setting("application/config/version", "1.0.0")),
+		"scene_name": scene_name,
+		"glb_base64": Marshalls.raw_to_base64(glb_bytes),
+	})
+
+	_status_label.text = "Uploading %.1f KB GLB..." % (glb_bytes.size() / 1024.0)
+	var req_err := _upload_http.request(upload_url, ["Content-Type: application/json"], HTTPClient.METHOD_POST, payload)
+	if req_err != OK:
+		_upload_glb_btn.disabled = false
+		_status_label.text = "Upload HTTPRequest error: %d" % req_err
+
+
+func _on_upload_completed(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_upload_glb_btn.disabled = false
+	if response_code >= 200 and response_code < 300:
+		_status_label.text = "Scene .glb uploaded successfully!"
+	else:
+		_status_label.text = "GLB upload failed (HTTP %d): %s" % [response_code, body.get_string_from_utf8().left(120)]
+	_rebuild_overlay()
 
 
 func _color_for_event(event_name: String) -> Color:
