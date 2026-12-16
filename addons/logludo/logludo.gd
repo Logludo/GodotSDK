@@ -53,7 +53,7 @@ var _settings: Dictionary = {
 	"capture_crashes": true,
 	"auto_performance": true,
 	"performance_delay_ms": 10000,
-	"performance_interval_ms": 0,
+	"performance_interval_ms": 60000,
 	"capture_hotkeys_enabled": true,
 	"capture_require_modifier": true,
 	"capture_3d_mode": "topdown",
