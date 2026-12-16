@@ -135,6 +135,10 @@ var _hotkey_f10_was_pressed: bool = false
 # --- HTTP Nodes ---
 var _telemetry_http: HTTPRequest = null
 var _experiments_http: HTTPRequest = null
+var _config_http: HTTPRequest = null
+var _configured_sample_rate: float = 1.0
+var _session_sample_rate: float = 1.0
+var _is_session_sampled: bool = true
 
 
 func _ready() -> void:
@@ -247,6 +251,13 @@ func _setup_http_nodes() -> void:
 		add_child(_experiments_http)
 		_experiments_http.request_completed.connect(_on_experiments_request_completed)
 
+	if _config_http == null:
+		_config_http = HTTPRequest.new()
+		_config_http.name = "LogLudoConfigHTTP"
+		_config_http.timeout = 10.0
+		add_child(_config_http)
+		_config_http.request_completed.connect(_on_config_request_completed)
+
 
 func configure(options: Dictionary = {}) -> void:
 	if options.is_empty():
@@ -304,6 +315,9 @@ func configure(options: Dictionary = {}) -> void:
 	if initialized and not was_configured and _is_valid_game_id(str(_settings.get("game_id", ""))):
 		_game_id_warned = false
 		save_device_data()
+		_load_cached_config()
+		_lock_session_sampling()
+		fetch_config()
 		fetch_experiments()
 		if not _event_buffer.is_empty():
 			flush(false)
@@ -343,7 +357,10 @@ func init(options: Dictionary = {}) -> Node:
 		_game_id_warned = true
 		_log("errors", ">> LOGLUDO WARNING: game_id is not configured. Set ProjectSettings 'logludo/game_id' or call LogLudo.configure({ \"game_id\": \"...\" }). Telemetry uploads are paused until configured.")
 
-	# 3. Load cached experiment flags & fetch latest
+	# 3. Load cached sampling config & experiment flags, then fetch latest
+	_load_cached_config()
+	_lock_session_sampling()
+	fetch_config()
 	_load_cached_experiments()
 	fetch_experiments()
 
@@ -1155,6 +1172,61 @@ func experiment(exp_name: String, default_or_pct: Variant = null, fallback_pct: 
 	return explicit_default
 
 
+func _clamp_sample_rate(rate: Variant) -> float:
+	var num := float(rate)
+	if is_nan(num) or is_inf(num) or num <= 0.0:
+		return 1.0
+	if num > 1.0:
+		return 1.0
+	return maxf(0.001, roundf(num * 10000.0) / 10000.0)
+
+
+func _hash_session_to_unit(sid: String) -> float:
+	var h: int = 2166136261
+	for i in range(sid.length()):
+		h = ((h ^ sid.unicode_at(i)) * 16777619) & 0xFFFFFFFF
+	return float(h) / 4294967296.0
+
+
+func _lock_session_sampling() -> void:
+	_session_sample_rate = _configured_sample_rate
+	_is_session_sampled = _session_sample_rate >= 1.0 or _hash_session_to_unit(session_id) < _session_sample_rate
+
+
+func _load_cached_config() -> void:
+	var raw := _read_text_file(_storage_path("config"))
+	if raw.is_empty():
+		return
+	var parsed = JSON.parse_string(raw)
+	if parsed is Dictionary and parsed.has("sample_rate"):
+		_configured_sample_rate = _clamp_sample_rate(parsed.get("sample_rate", 1.0))
+
+
+func _save_cached_config(rate: float) -> void:
+	var clamped := _clamp_sample_rate(rate)
+	_configured_sample_rate = clamped
+	_write_text_file(_storage_path("config"), JSON.stringify({"sample_rate": clamped}))
+
+
+func fetch_config() -> void:
+	var gid := str(_settings.get("game_id", ""))
+	if not _is_valid_game_id(gid):
+		return
+	if _config_http == null or _config_http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var base_url := str(_settings.get("api_url", DEFAULT_API_URL)).trim_suffix("/")
+	var url := "%s/config?game_id=%s" % [base_url, gid.uri_encode()]
+	_config_http.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+
+
+func _on_config_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+		var text := body.get_string_from_utf8()
+		var parsed = JSON.parse_string(text)
+		if parsed is Dictionary and parsed.has("sample_rate"):
+			_save_cached_config(_clamp_sample_rate(parsed.get("sample_rate", 1.0)))
+
+
 func fetch_experiments() -> void:
 	var gid := str(_settings.get("game_id", ""))
 	if not _is_valid_game_id(gid):
@@ -1575,6 +1647,10 @@ func send_event(event_name: String, payload: Dictionary = {}) -> void:
 		_log("errors", ">> LOGLUDO WARNING: Unknown event category '%s'. Allowed categories: session_start, session_end, error, progression, monetization, gameplay, design, performance." % event_name)
 		return
 
+	var is_critical_unsampled := (event_name == "error" or event_name == "monetization")
+	if not is_critical_unsampled and not _is_session_sampled:
+		return
+
 	var p := _sanitize_dict(payload)
 	var action_str := str(p.get("action", ""))
 	var is_funnel := bool(p.get("funnel_once", false))
@@ -1733,6 +1809,7 @@ func send_event(event_name: String, payload: Dictionary = {}) -> void:
 		"game_version": str(_settings.get("game_version", "1.0.0")),
 		"session_id": session_id,
 		"event_name": event_name,
+		"sample_rate": 1.0 if is_critical_unsampled else _session_sample_rate,
 		"payload": p,
 	}
 	_event_buffer.append(envelope)
@@ -1830,8 +1907,13 @@ func flush_events(force: bool = false) -> void:
 	flush(force)
 
 
-func _on_telemetry_request_completed(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+func _on_telemetry_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+		var text := body.get_string_from_utf8()
+		if not text.is_empty():
+			var parsed = JSON.parse_string(text)
+			if parsed is Dictionary and parsed.has("sample_rate"):
+				_save_cached_config(_clamp_sample_rate(parsed.get("sample_rate", 1.0)))
 		_log("info", ">> LOGLUDO: Batch Accepted! (%d)" % response_code)
 		_clear_pending()
 	elif result == HTTPRequest.RESULT_SUCCESS and response_code >= 400 and response_code < 500 and response_code != 429:
