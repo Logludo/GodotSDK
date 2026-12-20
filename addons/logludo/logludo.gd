@@ -118,6 +118,11 @@ var _tracked_paths: Dictionary = {}
 var _active_links: Dictionary = {}
 var _link_seq: int = 0
 var _aggregates: Dictionary = {}
+var _current_ui_screen: String = ""
+var _ui_screen_visits: Dictionary = {}
+var _ui_impressions_sent: Dictionary = {}
+var _ui_click_history: Dictionary = {}
+var _ui_hover_started_ms: Dictionary = {}
 
 # --- SceneLytics Capture State ---
 var _is_capturing: bool = false
@@ -139,6 +144,7 @@ var _config_http: HTTPRequest = null
 var _configured_sample_rate: float = 1.0
 var _session_sample_rate: float = 1.0
 var _is_session_sampled: bool = true
+var _playlytics: Node = null
 
 
 func _ready() -> void:
@@ -923,6 +929,8 @@ func _on_scene_changed(new_scene_id: int, new_scene_name: String) -> void:
 	_scene_enter_ms = now_ms
 	_scene_ping_sent = false
 	_last_perf_ping_ms = now_ms
+	if _playlytics != null and _playlytics.has_method("record_scene"):
+		_playlytics.record_scene(new_scene_name)
 	_active_links.clear()
 
 	# Clean up freed nodes from tracked_paths
@@ -1345,6 +1353,297 @@ func track_3d(
 	track(event_name, {"action": event_name, "scenelytics": scene_payload})
 
 
+## Set active UI screen/overlay context and clear per-screen impression deduplication.
+func enter_ui_screen(screen_name: String) -> void:
+	var clean: String = screen_name.strip_edges()
+	if clean.is_empty():
+		return
+	_current_ui_screen = clean
+	_ui_screen_visits[clean] = int(_ui_screen_visits.get(clean, 0)) + 1
+	var prefix: String = clean + "::"
+	var to_remove: Array[String] = []
+	for k in _ui_impressions_sent.keys():
+		if str(k).begins_with(prefix):
+			to_remove.append(str(k))
+	for k in to_remove:
+		_ui_impressions_sent.erase(k)
+
+
+func exit_ui_screen(screen_name: String = "") -> void:
+	if screen_name.is_empty() or _current_ui_screen == screen_name.strip_edges():
+		_current_ui_screen = ""
+
+
+## Track an element-relative UI interaction using normalized (u, v) coordinates.
+## (0, 0) = top-left, (0.5, 0.5) = center, (1, 1) = bottom-right; outside [0..1] = near-miss.
+func track_ui(element_id: String, options: Dictionary = {}) -> void:
+	var clean_id: String = element_id.strip_edges()
+	if clean_id.is_empty():
+		return
+	if not initialized:
+		init()
+
+	var raw_screen: String = str(options.get("ui_screen", options.get("screen_name", "")))
+	var ui_screen: String = raw_screen.strip_edges() if not raw_screen.strip_edges().is_empty() else (
+		_current_ui_screen if not _current_ui_screen.is_empty() else _current_scene_name
+	)
+
+	var vp_size := Vector2.ZERO
+	var vp := get_viewport()
+	if vp != null:
+		vp_size = vp.get_visible_rect().size
+	var vp_w: float = float(options.get("viewport_w", vp_size.x))
+	var vp_h: float = float(options.get("viewport_h", vp_size.y))
+
+	var has_rect: bool = false
+	var rect := Rect2()
+	if options.has("rect") and options["rect"] is Rect2:
+		rect = options["rect"]
+		has_rect = rect.size.x > 0.0 and rect.size.y > 0.0
+
+	var has_uv: bool = options.has("u") and options.has("v")
+	var u: float = float(options.get("u", 0.5)) if has_uv else 0.5
+	var v: float = float(options.get("v", 0.5)) if has_uv else 0.5
+	var has_offset: bool = false
+	var offset_x: float = 0.0
+	var offset_y: float = 0.0
+
+	if has_rect and options.has("position") and options["position"] is Vector2:
+		var pos: Vector2 = options["position"]
+		offset_x = pos.x - rect.position.x
+		offset_y = pos.y - rect.position.y
+		has_offset = true
+		if not has_uv:
+			u = offset_x / rect.size.x
+			v = offset_y / rect.size.y
+			has_uv = true
+
+	if has_uv:
+		u = clampf(snappedf(u, 0.0001), -1.5, 2.5)
+		v = clampf(snappedf(v, 0.0001), -1.5, 2.5)
+
+	var inside_bounds: bool = (not has_uv) or (u >= 0.0 and u <= 1.0 and v >= 0.0 and v <= 1.0)
+	var interaction: String = str(options.get("interaction", "click" if inside_bounds else "miss")).to_lower()
+	var is_hit: bool = bool(options.get("hit", interaction != "miss" and inside_bounds))
+	if interaction == "miss":
+		is_hit = false
+
+	# Automatic rage-click detection (3+ hits within 800ms)
+	var click_count: int = 0
+	if is_hit and (interaction == "click" or interaction == "tap"):
+		var now_ms: int = Time.get_ticks_msec()
+		var hkey: String = ui_screen + "::" + clean_id
+		var kept: Array[int] = []
+		if _ui_click_history.has(hkey):
+			var prev: Array = _ui_click_history[hkey]
+			for ts_val in prev:
+				var ts: int = int(ts_val)
+				if now_ms - ts <= 800:
+					kept.append(ts)
+		kept.append(now_ms)
+		_ui_click_history[hkey] = kept
+		if kept.size() >= 3:
+			interaction = "rage_click"
+			click_count = kept.size()
+
+	var input_type: String = str(options.get("input_type", "")).to_lower()
+	if input_type.is_empty():
+		if interaction == "tap":
+			input_type = "touch"
+		elif OS.has_feature("mobile"):
+			input_type = "touch"
+		else:
+			input_type = "mouse"
+
+	var scene_payload: Dictionary = {
+		"dimension": "ui",
+		"ui_screen": ui_screen,
+		"element_id": clean_id,
+		"element_type": str(options.get("element_type", "button")),
+		"interaction": interaction,
+		"input_type": input_type,
+		"hit": is_hit,
+	}
+
+	var label: String = str(options.get("label", ""))
+	if not label.is_empty():
+		scene_payload["element_label"] = label.left(64)
+	if has_uv:
+		scene_payload["u"] = u
+		scene_payload["v"] = v
+	if has_offset:
+		scene_payload["offset_x"] = snappedf(offset_x, 0.1)
+		scene_payload["offset_y"] = snappedf(offset_y, 0.1)
+	if has_rect:
+		scene_payload["element_w"] = snappedf(rect.size.x, 0.1)
+		scene_payload["element_h"] = snappedf(rect.size.y, 0.1)
+		if vp_w > 0.0 and vp_h > 0.0:
+			scene_payload["element_rect"] = {
+				"x": snappedf(rect.position.x / vp_w, 0.0001),
+				"y": snappedf(rect.position.y / vp_h, 0.0001),
+				"w": snappedf(rect.size.x / vp_w, 0.0001),
+				"h": snappedf(rect.size.y / vp_h, 0.0001),
+				"normalized": true,
+			}
+	if vp_w > 0.0:
+		scene_payload["viewport_w"] = int(round(vp_w))
+	if vp_h > 0.0:
+		scene_payload["viewport_h"] = int(round(vp_h))
+	if options.has("hover_ms"):
+		scene_payload["hover_ms"] = int(max(0, int(options["hover_ms"])))
+	if click_count > 0:
+		scene_payload["click_count"] = click_count
+	if options.has("outcome"):
+		scene_payload["outcome"] = str(options["outcome"])
+	if options.has("visit"):
+		scene_payload["visit"] = int(options["visit"])
+
+	send_event("gameplay", {
+		"action": "ui_" + interaction,
+		"scene_name": ui_screen,
+		"scenelytics": scene_payload,
+	})
+
+
+## Track an interaction directly on a Godot Control node using its global rect.
+func track_ui_control(
+	control: Control,
+	element_id: String = "",
+	input_event: InputEvent = null,
+	interaction: String = "click",
+	options: Dictionary = {}
+) -> void:
+	if not is_instance_valid(control):
+		return
+	var el_id: String = element_id.strip_edges() if not element_id.strip_edges().is_empty() else str(control.name)
+	var opts: Dictionary = options.duplicate()
+	var rect: Rect2 = control.get_global_rect()
+	opts["rect"] = rect
+	opts["interaction"] = interaction
+
+	if input_event is InputEventMouseButton:
+		var mb: InputEventMouseButton = input_event
+		opts["position"] = mb.global_position
+		opts["input_type"] = "mouse"
+	elif input_event is InputEventScreenTouch:
+		var st: InputEventScreenTouch = input_event
+		opts["position"] = st.position
+		opts["input_type"] = "touch"
+		if interaction == "click":
+			opts["interaction"] = "tap"
+	elif not opts.has("position"):
+		opts["position"] = control.get_global_mouse_position()
+
+	if not opts.has("label") and control is Button:
+		var btn_text: String = (control as Button).text.strip_edges()
+		if not btn_text.is_empty():
+			opts["label"] = btn_text
+
+	track_ui(el_id, opts)
+
+
+## Deduplicated UI element impression (once per screen visit) for CTR & underutilization analysis.
+func track_ui_impression(element_id: String, options: Dictionary = {}) -> void:
+	var clean_id: String = element_id.strip_edges()
+	if clean_id.is_empty():
+		return
+	var raw_screen: String = str(options.get("ui_screen", options.get("screen_name", "")))
+	var ui_screen: String = raw_screen.strip_edges() if not raw_screen.strip_edges().is_empty() else (
+		_current_ui_screen if not _current_ui_screen.is_empty() else _current_scene_name
+	)
+	var dedup_key: String = ui_screen + "::" + clean_id
+	if not bool(options.get("force", false)) and _ui_impressions_sent.has(dedup_key):
+		return
+	_ui_impressions_sent[dedup_key] = true
+	var opts: Dictionary = options.duplicate()
+	opts["ui_screen"] = ui_screen
+	opts["interaction"] = "impression"
+	opts["hit"] = true
+	opts["visit"] = int(_ui_screen_visits.get(ui_screen, 1))
+	track_ui(clean_id, opts)
+
+
+## Auto-wire a Godot BaseButton for impression, hover dwell, press offset, and rage-click tracking.
+func bind_ui_button(button: BaseButton, element_id: String = "", screen_name: String = "") -> void:
+	if not is_instance_valid(button):
+		return
+	var el_id: String = element_id.strip_edges() if not element_id.strip_edges().is_empty() else str(button.name)
+	var hover_key: int = button.get_instance_id()
+	var imp_opts: Dictionary = {"rect": button.get_global_rect()}
+	if not screen_name.is_empty():
+		imp_opts["ui_screen"] = screen_name
+	if button is Button:
+		var txt: String = (button as Button).text.strip_edges()
+		if not txt.is_empty():
+			imp_opts["label"] = txt
+	track_ui_impression(el_id, imp_opts)
+
+	button.mouse_entered.connect(func() -> void:
+		_ui_hover_started_ms[hover_key] = Time.get_ticks_msec()
+	)
+	button.mouse_exited.connect(func() -> void:
+		_ui_hover_started_ms.erase(hover_key)
+	)
+	button.button_down.connect(func() -> void:
+		var extra: Dictionary = {}
+		if not screen_name.is_empty():
+			extra["ui_screen"] = screen_name
+		if _ui_hover_started_ms.has(hover_key):
+			extra["hover_ms"] = Time.get_ticks_msec() - int(_ui_hover_started_ms[hover_key])
+			_ui_hover_started_ms.erase(hover_key)
+		track_ui_control(button, el_id, null, "click", extra)
+	)
+
+
+## Detect a near-miss click/tap just outside the closest Control in `controls`.
+func track_ui_miss(
+	screen_name: String,
+	pointer_pos: Vector2,
+	controls: Array,
+	max_margin: float = 0.5,
+	input_type: String = "mouse"
+) -> void:
+	var best_ctrl: Control = null
+	var best_dist: float = INF
+	for item in controls:
+		if not (item is Control) or not is_instance_valid(item):
+			continue
+		var c: Control = item
+		if not c.visible:
+			continue
+		var r: Rect2 = c.get_global_rect()
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		if r.has_point(pointer_pos):
+			return
+		var dx: float = 0.0
+		if pointer_pos.x < r.position.x:
+			dx = r.position.x - pointer_pos.x
+		elif pointer_pos.x > r.end.x:
+			dx = pointer_pos.x - r.end.x
+		var dy: float = 0.0
+		if pointer_pos.y < r.position.y:
+			dy = r.position.y - pointer_pos.y
+		elif pointer_pos.y > r.end.y:
+			dy = pointer_pos.y - r.end.y
+		var nx: float = dx / r.size.x
+		var ny: float = dy / r.size.y
+		if nx <= max_margin and ny <= max_margin:
+			var dist: float = sqrt(nx * nx + ny * ny)
+			if dist < best_dist:
+				best_dist = dist
+				best_ctrl = c
+	if best_ctrl != null:
+		track_ui(str(best_ctrl.name), {
+			"ui_screen": screen_name,
+			"rect": best_ctrl.get_global_rect(),
+			"position": pointer_pos,
+			"interaction": "miss",
+			"input_type": input_type,
+			"hit": false,
+		})
+
+
 func track_path(target: Node, max_length: int = 60, plane: String = "") -> void:
 	if not is_instance_valid(target):
 		return
@@ -1653,6 +1952,8 @@ func send_event(event_name: String, payload: Dictionary = {}) -> void:
 
 	var p := _sanitize_dict(payload)
 	var action_str := str(p.get("action", ""))
+	if _playlytics != null and _playlytics.has_method("record_event"):
+		_playlytics.record_event(action_str if not action_str.is_empty() else event_name, event_name)
 	var is_funnel := bool(p.get("funnel_once", false))
 	var is_lifecycle := (event_name == "session_start" or event_name == "session_end")
 	var is_critical := is_lifecycle or event_name == "error" or event_name == "monetization" or is_funnel
@@ -2536,3 +2837,37 @@ func _get_next_uncaptured_scene() -> String:
 		if not completed.has(sp) and not skipped.has(sp):
 			return sp
 	return ""
+
+
+# --- PlayLytics In-Game Playtester Overlay ---
+
+func enable_playlytics(options: Dictionary = {}) -> Node:
+	if not initialized:
+		init()
+	if _playlytics != null:
+		_playlytics.queue_free()
+		_playlytics = null
+	var script_res := load("res://addons/logludo/logludo_playlytics.gd")
+	if script_res == null:
+		_log("errors", ">> LOGLUDO ERROR: Could not load logludo_playlytics.gd")
+		return null
+	var overlay: CanvasLayer = script_res.new()
+	add_child(overlay)
+	overlay.configure_and_mount(game_id, session_id, game_version, _current_scene_name, options)
+	_playlytics = overlay
+	return overlay
+
+
+func open_playlytics_feedback() -> void:
+	if _playlytics != null and _playlytics.has_method("open_feedback"):
+		_playlytics.open_feedback()
+
+
+func finish_playtest() -> void:
+	if _playlytics != null and _playlytics.has_method("open_finish"):
+		_playlytics.open_finish()
+
+
+func set_playtest_video_path(path: String) -> void:
+	if _playlytics != null and _playlytics.has_method("set_video_path"):
+		_playlytics.set_video_path(path)

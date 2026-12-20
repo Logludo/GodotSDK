@@ -157,6 +157,51 @@ namespace LogLudo
             GetAutoload()?.Call("track_path", target, maxLength, plane);
         }
 
+        public static void EnterUIScreen(string screenName)
+        {
+            GetAutoload()?.Call("enter_ui_screen", screenName);
+        }
+
+        public static void ExitUIScreen(string screenName = "")
+        {
+            GetAutoload()?.Call("exit_ui_screen", screenName);
+        }
+
+        public static void TrackUI(string elementId, IDictionary<string, object> options = null)
+        {
+            GetAutoload()?.Call("track_ui", elementId, ToGodotDict(options));
+        }
+
+        public static void TrackUIControl(Control control, string elementId = "", InputEvent inputEvent = null, string interaction = "click", IDictionary<string, object> options = null)
+        {
+            if (control == null) return;
+            GetAutoload()?.Call("track_ui_control", control, elementId, inputEvent, interaction, ToGodotDict(options));
+        }
+
+        public static void TrackUIImpression(string elementId, IDictionary<string, object> options = null)
+        {
+            GetAutoload()?.Call("track_ui_impression", elementId, ToGodotDict(options));
+        }
+
+        public static void BindUIButton(BaseButton button, string elementId = "", string screenName = "")
+        {
+            if (button == null) return;
+            GetAutoload()?.Call("bind_ui_button", button, elementId, screenName);
+        }
+
+        public static void TrackUIMiss(string screenName, Vector2 pointerPos, IEnumerable<Control> controls, float maxMargin = 0.5f, string inputType = "mouse")
+        {
+            var gArr = new Godot.Collections.Array();
+            if (controls != null)
+            {
+                foreach (var c in controls)
+                {
+                    if (c != null) gArr.Add(c);
+                }
+            }
+            GetAutoload()?.Call("track_ui_miss", screenName, pointerPos, gArr, maxMargin, inputType);
+        }
+
         public static void SamplePath(string key, float x, float y, int maxLength = 60)
         {
             GetAutoload()?.Call("sample_path", key, x, y, maxLength);
