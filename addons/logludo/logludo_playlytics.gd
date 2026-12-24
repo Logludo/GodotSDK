@@ -22,6 +22,8 @@ var _on_pause: Callable = Callable()
 var _on_resume: Callable = Callable()
 
 var _session_id: String = ""
+var _pairing_code: String = ""
+var _code_label: Label = null
 var _upload_url: String = ""
 var _fallback_upload_url: String = ""
 var _started_at_ms: int = 0
@@ -204,8 +206,11 @@ func _start_remote_session() -> void:
 			var parsed = JSON.parse_string(body.get_string_from_utf8())
 			if parsed is Dictionary and bool(parsed.get("success", false)):
 				_session_id = str(parsed.get("sessionId", ""))
+				_pairing_code = str(parsed.get("pairingCode", ""))
 				_upload_url = str(parsed.get("uploadUrl", ""))
 				_fallback_upload_url = str(parsed.get("fallbackUploadUrl", ""))
+				if not _pairing_code.is_empty():
+					_mount_code_badge()
 	)
 	var payload := {
 		"gameId": _game_id,
@@ -568,9 +573,24 @@ func _complete_remote_session(feedback: String, duration_ms: int, size_bytes: in
 	)
 
 
+func _mount_code_badge() -> void:
+	if _code_label != null:
+		_code_label.queue_free()
+	var lbl := Label.new()
+	lbl.text = "#%s" % _pairing_code
+	lbl.position = Vector2(12, 10)
+	lbl.add_theme_color_override("font_color", Color("#6ee7b7"))
+	lbl.add_theme_font_size_override("font_size", 12)
+	add_child(lbl)
+	_code_label = lbl
+
+
 func _finish_and_cleanup() -> void:
 	_finished = true
 	_close_overlay()
+	if _code_label != null:
+		_code_label.queue_free()
+		_code_label = null
 	if _button != null:
 		_button.queue_free()
 		_button = null
