@@ -69,6 +69,7 @@ var _settings: Dictionary = {
 	"explicit_debug": null,
 	"build_type": "",
 	"plane_3d": "xz",
+	"playtest_mode": false,
 }
 
 # --- Internal Queues & Guards ---
@@ -236,6 +237,8 @@ func _apply_project_settings() -> void:
 		_settings["capture_require_modifier"] = bool(ProjectSettings.get_setting("logludo/capture_require_modifier", true))
 	if ProjectSettings.has_setting("logludo/auto_performance"):
 		_settings["auto_performance"] = bool(ProjectSettings.get_setting("logludo/auto_performance", true))
+	if ProjectSettings.has_setting("logludo/playtest_mode"):
+		_settings["playtest_mode"] = bool(ProjectSettings.get_setting("logludo/playtest_mode", false))
 
 	var app_ver := str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
 	if not app_ver.is_empty():
@@ -406,6 +409,8 @@ func init(options: Dictionary = {}) -> Node:
 			start_payload[k] = extra_start[k]
 
 	send_event("session_start", start_payload)
+	if bool(_settings.get("playtest_mode", false)):
+		call_deferred("enable_playlytics")
 	return self
 
 
@@ -2853,7 +2858,7 @@ func enable_playlytics(options: Dictionary = {}) -> Node:
 		return null
 	var overlay: CanvasLayer = script_res.new()
 	add_child(overlay)
-	overlay.configure_and_mount(game_id, session_id, game_version, _current_scene_name, options)
+	overlay.configure_and_mount(str(_settings.get("game_id", "")), session_id, str(_settings.get("game_version", "1.0.0")), _current_scene_name, options)
 	_playlytics = overlay
 	return overlay
 
