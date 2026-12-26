@@ -20,6 +20,14 @@ func _ready() -> void:
 
 4. Or connect your GitHub repo on **Dashboard → Integration** and let Autolytics install and instrument your game automatically.
 
+## Key Features
+
+- **Funnels & A/B Experiments**: `LogLudo.funnel_step()`, `funnel_dropoff()`, `experiment()`, and `when_experiments_ready()`.
+- **In-Memory Aggregators**: `LogLudo.aggregate_add()` / `aggregate_pop()` / `aggregate_get_all()` for high-frequency `_process()` counters.
+- **Scenelytics™ 2D, 3D & UI**: `track_path()`, `start_link()` / `get_link()` / `clear_link()`, **SceneLytics 3D** editor dock (`.glb` export & viewport overlay), `bind_ui_button()`, `track_ui_control()`, `track_ui_impression()`, and `track_ui_miss()`.
+- **PlayLytics™ Playtest Exports**: Call `LogLudo.enable_playlytics(options)` (or set Project Setting `logludo/playtest_mode = true` before startup) to mount the `F8` in-game feedback overlay. Helpers: `open_playlytics_feedback()`, `finish_playtest()`, `set_playtest_video_path()`.
+- **Defensive Helpers & C# Interop**: `safe_get`, `safe_call`, `safe_script_name`, `safe_scene_name`, `inc_meta`, and `LogLudo.LogLudoClient` for Godot C# projects.
+
 ## Documentation
 
 Check out the [Official Godot SDK Documentation](https://docs.logludo.com/godot/)!
